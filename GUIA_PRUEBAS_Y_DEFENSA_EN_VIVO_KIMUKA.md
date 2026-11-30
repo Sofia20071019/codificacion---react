@@ -1,209 +1,214 @@
-# 🎯 Guía Maestra de Pruebas en Vivo y Sustentación — Kimuka ERP
+# 🎯 Guía Definitiva de Verificación y Sustentación en Vivo — Kimuka ERP
 **Proyecto:** Kimuka / Titan Sports  
 **Servidor Cloud:** AWS EC2 Ubuntu 22.04 LTS (`18.118.103.58`)  
-**Propósito:** Demostración práctica para jurados/evaluadores contrastando **Casos Malos (Fallos provocados a propósito)** vs. **Casos Buenos (Comportamiento correcto y blindaje)**.
+**Diseñada para:** Sustentación ante jurados con comandos reales listos para copiar y pegar (sin placeholders como `<PEGAR_AQUI>`), con datos reales de la base de datos y demostraciones de "Casos Malos vs Casos Buenos".
 
 ---
 
-## 📌 Tabla Resumen: La Estrategia de Sustentación ("El antes y el después")
-
-Para sorprender a un jurado de sustentación, la mejor técnica es **demostrar la resiliencia del sistema**: no solo mostrar que funciona cuando todo es perfecto, sino provocar fallos controlados para evidenciar cómo el sistema los bloquea, protege los datos o se repara solo.
-
-| Componente | Caso Malo (Fallo provocado / Lo que no se debe hacer) | Caso Bueno (Blindaje / Lo que sí hace el sistema) | ¿Por qué funciona así? |
-| :--- | :--- | :--- | :--- |
-| **1. Backend API (Flask)** | Petición pública sin token JWT o acceso con rol indebido. | Petición con token firmado y validación del rol requerido. | Decoradores `@token_requerido` y `@rol_requerido` rechazan con `401 Unauthorized` o `403 Forbidden`. |
-| **2. Base de Datos (MySQL)** | Intento de conexión remota desde internet al puerto 3306. | Conexión local exclusiva desde la API en `127.0.0.1`. | MySQL escucha solo en localhost y el puerto 3306 está bloqueado en el Firewall de AWS. |
-| **3. Frontend Web (React)** | Intentar entrar a `/dashboardadmin` forzando la URL sin loguearse. | Redirección obligatoria al Login `/login` y acceso por rol. | Componente `RutaProtegida` y `RutaRaiz` limpian y validan el estado de sesión en el navegador. |
-| **4. Despliegue CI/CD (GitHub)** | Subir código roto con pruebas fallidas o syntax error. | Pipeline detecta el fallo, cancela el despliegue y mantiene el servidor intacto. | GitHub Actions corre 66 pruebas obligatorias antes de autorizar el paso de despliegue. |
-| **5. Servidor EC2 (Rollback)** | Código que rompe el arranque de Gunicorn (`wsgi.py`). | `deploy.sh` detecta fallo en `/health` y restaura el commit anterior automáticamente. | El script compara el código de salida y aplica `git reset --hard` para evitar caída del servicio. |
-| **6. Frontend Móvil (Flutter)** | Operario desactivado en BD intentando registrar producción. | La app recibe 401, destruye el token local y expulsa al operario al login. | Interceptor HTTP en Flutter gestiona la expiración de sesión inmediatamente. |
+## 🧭 ÍNDICE DE COMPONENTES
+1. [Backend API (Despliegue Manual y Automatizado)](#-1-backend-api-flask--gunicorn)
+2. [Base de Datos (MySQL Server 8.0)](#-2-base-de-datos-mysql)
+3. [Frontend Web (React - Intranet Privada)](#-3-frontend-web-react)
+4. [Frontend Móvil (Flutter APK)](#-4-frontend-móvil-flutter)
+5. [Guion de Respuestas para Preguntas del Jurado](#-5-respuestas-a-preguntas-clave-del-jurado)
 
 ---
 
-## 🔬 DEMOSTRACIÓN 1: Backend y Seguridad de la API (Flask)
+## ⚙️ 1. BACKEND API (Flask + Gunicorn)
 
-### ❌ El Caso Malo (Lo que un atacante o usuario descuidado intentaría):
-Intentar extraer la lista de roles o usuarios de la empresa directamente desde el navegador o consola sin identificarse:
+### 🩺 ¿Cómo saber si el despliegue está funcionando? (Chequeo Rápido)
+Antes de hacer cualquier prueba compleja, verifica la salud del backend con estos 2 indicadores:
+
+1. **Desde tu navegador o consola local:**
+   Abre o ejecuta:
+   ```bash
+   curl.exe -i http://18.118.103.58/health
+   ```
+   * **Indicador de éxito:** Responde `HTTP/1.1 200 OK` y `{"status":"ok"}`.
+   * **Qué significa:** Nginx está recibiendo el tráfico en el puerto 80 y pasándoselo internamente por proxy a Gunicorn en el puerto 5000.
+
+2. **Desde la terminal SSH del servidor:**
+   ```bash
+   sudo systemctl status gunicorn --no-pager
+   ```
+   * **Indicador de éxito:** Aparece en verde `Active: active (running)` con 3 procesos trabajadores (`workers: sync`).
+
+---
+
+### ❌ Caso Malo (Intento de acceso sin autorización):
+Un intruso en internet descubre la ruta de roles e intenta consultar los datos sin autenticarse:
 ```bash
 curl.exe -i http://18.118.103.58/api/roles
 ```
-* **Qué responde el servidor (Evidencia en vivo):**
+* **Qué responde el servidor en vivo:**
   ```http
   HTTP/1.1 401 UNAUTHORIZED
-  Content-Type: application/json
-
   {"message":"Token requerido","status":"error"}
   ```
 * **Qué decirle al jurado:**
-  > *"Como pueden observar, el backend no asume confianza ciega. Si alguien en internet descubre nuestras rutas e intenta descargar los datos de la empresa, el servidor rechaza la conexión de inmediato con código HTTP 401."*
+  > *"Como pueden observar, el backend no confía ciegamente en el exterior. Al no incluir el token JWT de sesión corporativa, la API rechaza la conexión con código HTTP 401."*
 
 ---
 
-###  El Caso Bueno (Lo que sí se debe hacer):
-Autenticarse con credenciales legítimas, recibir el Token JWT y consumir la API enviando el encabezado `Authorization`:
+###  Caso Bueno (Autenticación real con datos de la base de datos):
+*(Comando de una sola línea listo para copiar y pegar en tu terminal Git Bash o PowerShell, que inicia sesión con el administrador real y consulta los roles automáticamente):*
+
 ```bash
-# 1. Iniciar sesión como Administrador
-curl.exe -s -X POST http://18.118.103.58/api/auth/login -H "Content-Type: application/json" -d "{\"correo\":\"admin@titan.com\",\"contrasena\":\"admin123\"}"
+TOKEN=$(curl.exe -s --json '{"correo":"admin@titan.com","password":"admin123"}' http://18.118.103.58/api/auth/login | grep -o '"token":"[^"]*' | cut -d'"' -f4) && curl.exe -s http://18.118.103.58/api/roles -H "Authorization: Bearer $TOKEN"
 ```
-* **Resultado:** La API entrega un token criptográfico:
+
+* **Qué responde el servidor en vivo (Datos reales de la BD):**
   ```json
-  {"status":"success","token":"eyJhbGciOiJIUzI1Ni...","usuario":{"correo":"admin@titan.com","idRol":"ROL-001"}}
+  [
+    {"descripcion":"Administrador con acceso total al sistema","idRol":"ROL-001","nombreRol":"ADMIN"},
+    {"descripcion":"Empleado de planta para registro de jornadas","idRol":"ROL-002","nombreRol":"EMPLEADO"}
+  ]
   ```
-```bash
-# 2. Consultar con el Token legítimo
-curl.exe -s http://18.118.103.58/api/roles -H "Authorization: Bearer <PEGAR_TOKEN_AQUI>"
-```
 * **Qué decirle al jurado:**
-  > *"Con el token firmado digitalmente con clave secreta en el servidor, la API valida la identidad y autoriza la entrega segura de los datos."*
+  > *"Al enviar las credenciales corporativas legítimas (`admin@titan.com`), la API valida el hash Bcrypt en MySQL, emite el token JWT firmado criptográficamente y autoriza la entrega de los roles del sistema."*
 
 ---
 
-## 🔬 DEMOSTRACIÓN 2: Base de Datos MySQL (Blindaje de Red)
+### 🚀 Despliegue Automatizado (CI/CD): ¿Cómo saber que funcionó?
+1. **Entrar al navegador:**
+   👉 `https://github.com/ZYBRAYAN18/codificacion---react--brayan/actions`
+2. **Qué observar:**
+   - El último commit aparece con un círculo verde ✅.
+   - Se ven los 3 jobs en verde:
+     * `Pruebas unitarias`: 49 pruebas pasadas en 2.4s.
+     * `Pruebas de integración`: 17 pruebas con MySQL en Docker pasadas en 11s.
+     * `Despliegue`: Se conectó por SSH con clave blindada a EC2 y actualizó el servidor.
+3. **Comprobar en el servidor que el commit es el mismo:**
+   ```bash
+   cd ~/miapi && git log -1 --oneline
+   ```
+   *(El hash del commit coincide exactamente con el de GitHub, sin haber tocado la consola para desplegar).*
 
-### ❌ El Caso Malo (Mala práctica común en proyectos novatos):
-Abrir el puerto `3306` en el Security Group de AWS para que cualquiera pueda conectarse con MySQL Workbench desde su casa.
-* **Prueba en vivo desde tu PC:**
-  Intenta conectarte directamente por consola a MySQL en la IP pública:
+---
+
+## 🗄️ 2. BASE DE DATOS (MySQL)
+
+### 🩺 ¿Cómo saber si el despliegue de la BD está funcionando?
+En el servidor EC2, ejecuta:
+```bash
+sudo systemctl status mysql --no-pager
+```
+* **Indicador de éxito:** `Active: active (running)`.
+* **Verificar las 18 tablas y los usuarios cargados:**
   ```bash
-  mysql -h 18.118.103.58 -u kimuka_user -p
+  mysql -u kimuka_user -p'KimukaPass2026!' Kimuka3_db -e "SHOW TABLES; SELECT idUsuario, correo, idRol FROM usuario;"
   ```
+  *(Muestra las 18 tablas en minúsculas y los usuarios `USR-001: admin@titan.com` y `USR-002: empleado@titan.com`).*
+
+---
+
+### ❌ Caso Malo (Intento de ataque externo directo a la BD):
+Un atacante intenta conectarse desde internet directamente al puerto 3306 de MySQL para extraer o borrar datos:
+*(Ejecuta esto desde la terminal de tu PC local):*
+```bash
+curl.exe --connect-timeout 4 http://18.118.103.58:3306
+```
 * **Qué ocurre:**
   ```text
-  ERROR 2003 (HY000): Can't connect to MySQL server on '18.118.103.58' (10060)
+  curl: (28) Failed to connect to 18.118.103.58 port 3306: Timed out
   ```
-  *(Se queda esperando hasta dar Timeout).*
 * **Qué decirle al jurado:**
-  > *"Esto demuestra que nuestra base de datos no está expuesta a ataques de fuerza bruta ni secuestro de datos (Ransomware) desde internet, porque el puerto 3306 está completamente cerrado al exterior."*
+  > *"Nuestra base de datos es inmune a ataques directos de internet o ransomware, porque el puerto 3306 está completamente cerrado en el Security Group de AWS y MySQL solo escucha peticiones locales (`127.0.0.1`)."*
 
 ---
 
-###  El Caso Bueno (La buena práctica de arquitectura):
-La base de datos solo acepta conexiones internas (`127.0.0.1`) que provienen exclusivamente de Flask dentro del mismo servidor:
-* **Prueba en vivo (dentro del servidor por SSH):**
+###  Caso Bueno (Persistencia y aislamiento local):
+La base de datos solo se comunica con la API Flask a través del socket local:
+* **Prueba en el servidor:**
   ```bash
-  mysql -u kimuka_user -p'KimukaPass2026!' Kimuka3_db -e "SELECT idUsuario, correo, idRol FROM usuario;"
+  mysql -u kimuka_user -p'KimukaPass2026!' Kimuka3_db -e "SELECT pNombre, pApellido, correo FROM usuario WHERE idRol='ROL-001';"
   ```
-* **Resultado:** Muestra los usuarios de la planta sin exponer la red.
+* **Resultado:**
+  ```text
+  +---------------+-----------+------------------+
+  | pNombre       | pApellido | correo           |
+  +---------------+-----------+------------------+
+  | Administrador | General   | admin@titan.com  |
+  +---------------+-----------+------------------+
+  ```
 
 ---
 
-## 🔬 DEMOSTRACIÓN 3: Frontend Web (Intranet y Guardia de Rutas)
+## 🌐 3. FRONTEND WEB (React - Intranet)
 
-### ❌ El Caso Malo (Intento de evasión de autenticación):
-Un usuario copia un enlace administrativo y lo pega directamente en el navegador sin haber iniciado sesión:
+### 🩺 ¿Cómo saber si el despliegue web está funcionando?
+1. Abre tu navegador e ingresa a:
+   👉 `http://18.118.103.58/`
+2. **Indicador de éxito:**
+   - La página carga al instante sin errores de Nginx (`404` ni `502`).
+   - La URL cambia sola a `http://18.118.103.58/login`.
+   - Aparece el título oficial: **TITAN SPORTS & KIMUKA • SISTEMA INTERNO**.
+
+---
+
+### ❌ Caso Malo (Intento de saltarse el login forzando la URL):
+Un usuario copia un enlace administrativo e intenta entrar sin haber iniciado sesión:
 * **Acción en vivo:**
-  Abre una ventana en **Modo Incógnito** e ingresa a:
-  👉 `http://18.118.103.58/dashboardadmin` o a `http://18.118.103.58/`
-* **Qué ocurre en la pantalla:**
-  El navegador **parpadea y lo expulsa inmediatamente a `/login`**. En la pantalla de login no existe ningún botón de "Registrarse" o "Crear cuenta".
+  Abre una ventana en **Modo Incógnito** y pega en la barra:
+  👉 `http://18.118.103.58/dashboardadmin` y presiona Enter.
+* **Qué ocurre:**
+  El router de React detecta que no hay sesión, **bloquea la pantalla administrativa y expulsa al usuario inmediatamente a `/login`**.
 * **Qué decirle al jurado:**
-  > *"En sistemas comerciales públicos cualquiera puede registrarse. En nuestra solución corporativa, al tratarse de una Intranet, la raíz `/` no permite explorar contenido y el componente `RutaProtegida` de React destruye cualquier intento de violación de URL por fuerza bruta."*
+  > *"Como se evidencia, el componente `RutaProtegida` en el frontend intercepta las URLs forzadas y evita que personas no autorizadas vean las interfaces de gestión de la empresa."*
 
 ---
 
-###  El Caso Bueno:
-* Iniciar sesión como Administrador (`admin@titan.com` / `admin123`) -> Carga el ERP completo de Titan Sports (Insumos, Moldes, Reportes, Personal).
-* Cerrar sesión e iniciar como Empleado (`empleado@titan.com` / `1234`) -> El router detecta `ROL-002` y lo lleva directamente a su módulo de Registro de Jornada de Planta, sin acceso a finanzas ni inventarios.
+###  Caso Bueno (Diferenciación por Roles):
+1. **Inicio como Administrador:**
+   - Correo: `admin@titan.com` | Contraseña: `admin123`
+   - **Resultado:** Entra a `/dashboardadmin` con acceso a moldes, insumos, reportes y finanzas.
+2. **Inicio como Empleado de Planta:**
+   - Correo: `empleado@titan.com` | Contraseña: `1234`
+   - **Resultado:** Entra a `/registro-horas` con acceso exclusivo para registrar su jornada de confección, sin acceso a compras ni administración.
 
 ---
 
-## 🔬 DEMOSTRACIÓN 4: Despliegue Automatizado vs Código con Errores (CI/CD)
+## 📱 4. FRONTEND MÓVIL (Flutter APK)
 
-Aquí es donde demuestras la superioridad del despliegue automatizado sobre el despliegue manual.
-
-### ❌ El Caso Malo (Un desarrollador comete un error y sube código roto):
-* **Qué pasaría en un despliegue manual tradicional:** El desarrollador hace `git pull` en el servidor, reinicia, el servidor se rompe, la empresa se queda sin sistema y los clientes/operarios no pueden trabajar.
-* **Qué pasa con nuestro Pipeline de GitHub Actions:**
-  1. Si un programador rompe una validación de un modelo o controlador, el comando `pytest` falla.
-  2. GitHub Actions marca el job con una **X roja**.
-  3. **El job de despliegue se cancela automáticamente.**
-  4. **En el servidor de AWS nunca entra ese código y la versión de producción sigue 100% activa e intacta.**
-
----
-
-###  El Caso Bueno (El flujo automatizado exitoso):
-Muestras en el navegador la pestaña **Actions** de tu repositorio:
-👉 `https://github.com/ZYBRAYAN18/codificacion---react--brayan/actions`
-* **Qué mostrar en vivo:**
-  1. Los **3 checks verdes** simultáneos.
-  2. Abre el bloque `Pruebas unitarias`: Muestras las 49 pruebas aprobadas en 2.4 segundos.
-  3. Abre el bloque `Pruebas de integración`: Muestras cómo GitHub Actions levantó un contenedor MySQL temporal y pasó las 17 pruebas de base de datos.
-  4. Abre el bloque `Despliegue`: Muestras cómo se conectó a EC2 y recibió el código de salida `0` con el Health Check verificado.
-
----
-
-## 🔬 DEMOSTRACIÓN 5: Rollback Automático en el Servidor (`~/deploy.sh`)
-
-¿Qué pasa si el código pasa las pruebas pero por alguna razón de entorno no arranca en el servidor?
-Nuestro script `/home/ubuntu/deploy.sh` cuenta con **auto-recuperación**.
-
-### Cómo explicar el Rollback al jurado:
-> *"Profesor, supongamos el peor escenario posible: un cambio de código pasa las pruebas pero tiene un error de sintaxis en `wsgi.py` que impide que Gunicorn levante. En un servidor convencional, el sistema quedaría caído. En nuestra arquitectura, el script `deploy.sh` tiene implementado un ciclo de verificación de salud:"*
-
-```bash
-health_check() {
-  for i in $(seq 1 15); do
-    if curl -fs "$HEALTH_URL" > /dev/null; then return 0; fi
-    sleep 2
-  done
-  return 1
-}
-```
-
-1. Descarga el código y reinicia Gunicorn.
-2. Toca 15 veces el endpoint `/health`.
-3. Si la API no responde, ejecuta:
+### 🩺 ¿Cómo saber si el despliegue móvil está funcionando?
+1. **Comprobar la configuración de producción:**
+   Abre el archivo `practica-flutter/kimuka_movil/lib/config/api_config.dart`:
+   Verifica que `baseUrl` apunte a `http://18.118.103.58`.
+2. **Comprobar que no hay errores de compilación:**
+   En la carpeta de la app móvil:
    ```bash
-   git reset --hard "$PREVIOUS"
-   install_and_restart
+   flutter analyze
    ```
-4. **Resultado:** Restaura automáticamente la versión anterior y el sistema vuelve a estar operativo en menos de 30 segundos sin intervención humana.
+   * **Indicador de éxito:** `No issues found!`.
+3. **Comprobar la existencia del paquete instalable:**
+   📁 `kimuka_movil/build/app/outputs/flutter-apk/app-release.apk`
+   *(Paquete binario listo para instalar en los dispositivos de los operarios).*
 
 ---
 
-## 🔬 DEMOSTRACIÓN 6: Frontend Móvil (Flutter)
+### ❌ Caso Malo (Operario inactivo intentando usar la app):
+* Si el Administrador desactiva al operario en la base de datos de la empresa:
+  La siguiente vez que la app móvil intente sincronizar datos, la API responde `401 Unauthorized`.
+* **Comportamiento en la app:** La app móvil borra automáticamente las credenciales locales de `SharedPreferences` y regresa a la pantalla de login con el aviso de *"Sesión expirada o usuario no autorizado"*.
 
-### ❌ El Caso Malo (Intento de acceso no autorizado en la app móvil):
-Si un empleado es despedido o desactivado en la base de datos de la empresa:
-1. En la base de datos se cambia `activo = 0`.
-2. Cuando la app móvil en el celular intenta consultar las órdenes o registrar horas, la API le responde:
-   `HTTP 401 Unauthorized` (*Usuario inactivo o token revocado*).
-3. La app móvil intercepta el 401, borra el token de `SharedPreferences` y manda al operario a la pantalla de login con el mensaje: *"Sesión expirada o no autorizada"*.
-
-###  El Caso Bueno:
-* Mostrar en el código el archivo `lib/config/api_config.dart` apuntando a `http://18.118.103.58`.
-* Mostrar el binario compilado listo para distribución en planta:
-  📁 `kimuka_movil/build/app/outputs/flutter-apk/app-release.apk`
-* Ejecutar en consola:
-  ```bash
-  flutter analyze
-  ```
-  *(Muestra `No issues found!`, demostrando cero errores sintácticos).*
+###  Caso Bueno:
+El operario inicia sesión con `empleado@titan.com` / `1234`, la app almacena el JWT de forma segura y le permite marcar sus tiempos de producción en tiempo real contra el servidor de AWS.
 
 ---
 
-## 🎤 GUION DE SUSTENTACIÓN: Preguntas Trampa del Jurado y Cómo Responderlas
+## 🎤 5. RESPUESTAS A PREGUNTAS CLAVE DEL JURADO
 
-### ❓ Pregunta 1 del Jurado: *"¿Por qué desplegaron en AWS EC2 con Gunicorn y Nginx en vez de usar un hosting gratuito como Render, Vercel o Railway?"*
-> **Tu Respuesta:**
-> *"Porque Render o Railway son entornos compartidos serverless donde no se tiene control de la red corporativa ni del sistema operativo. Al desplegar en AWS EC2 con Nginx como proxy inverso y Gunicorn con systemd, logramos tres ventajas clave para una empresa real:
-> 1. Control absoluto del Firewall y Security Groups para permitir Intranet privada por IP corporativa.
-> 2. Persistencia y aislamiento total de la base de datos MySQL sin cuotas sorpresa.
-> 3. Implementación de un pipeline CI/CD empresarial con clave SSH de comando restringido y script de rollback propio en el sistema operativo."*
+### ❓ Pregunta 1: *"¿Por qué desplegaron en AWS EC2 en vez de un hosting gratuito como Render o Vercel?"*
+> **Respuesta:**
+> *"Render y Vercel son plataformas compartidas públicas donde no se tiene control de la red ni del sistema operativo. Al desplegar en AWS EC2 con Nginx y Gunicorn logramos:
+> 1. Restricción por lista blanca de IPs (Intranet Corporativa) en el Firewall de AWS.
+> 2. Una base de datos MySQL 8.0 privada y sin cuotas sorpresivas.
+> 3. Un pipeline CI/CD empresarial con pruebas automáticas y script de Rollback propio."*
 
----
+### ❓ Pregunta 2: *"¿Es seguro tener el puerto 22 de SSH abierto para GitHub Actions?"*
+> **Respuesta:**
+> *"Sí, porque implementamos el principio de privilegio mínimo en `~/.ssh/authorized_keys`: la clave de despliegue tiene la regla `command="/home/ubuntu/deploy.sh",no-port-forwarding...`. Aunque alguien la obtuviera, el servidor no le abre consola ni le permite ver archivos; únicamente ejecuta el script de despliegue y se cierra."*
 
-### ❓ Pregunta 2 del Jurado: *"¿No es peligroso tener el puerto 22 (SSH) abierto en AWS para que GitHub Actions despliegue?"*
-> **Tu Respuesta:**
-> *"Excelente pregunta. Normalmente abrir el puerto 22 a internet es un riesgo, pero en nuestra implementación aplicamos el principio de mínimo privilegio (Zero Trust) a nivel de clave criptográfica:
-> En el archivo `~/.ssh/authorized_keys` del servidor, la clave pública de GitHub Actions (`miapi_deploy`) tiene una cláusula restrictiva:*
-> ```text
-> command="/home/ubuntu/deploy.sh",no-port-forwarding,no-X11-forwarding,no-pty
-> ```
-> *Esto significa que aunque alguien tuviera esa clave, el servidor no le permite abrir una consola interactiva, ni ejecutar comandos, ni ver archivos. Solo le permite disparar el script `deploy.sh` y cerrar la conexión inmediatamente."*
-
----
-
-### ❓ Pregunta 3 del Jurado: *"¿Por qué separaron las pruebas en unitarias y de integración en el pipeline?"*
-> **Tu Respuesta:**
-> *"Para optimizar tiempo y recursos (Fail Fast). Las pruebas unitarias prueban la lógica pura en 2 segundos sin base de datos. Si una fórmula o validación falla, el pipeline aborta de inmediato y no pierde tiempo levantando contenedores. Las de integración corren en una segunda fase levantando un MySQL 8.0 en Docker para asegurar que las consultas SQL y transacciones reales no fallen."*
+### ❓ Pregunta 3: *"¿Qué pasa si un programador sube un código con errores a GitHub?"*
+> **Respuesta:**
+> *"El pipeline detiene el despliegue en seco. Las 66 pruebas automatizadas (`pytest`) corren primero en los servidores de GitHub. Si una sola falla, el job de despliegue se cancela y el código roto jamás llega a AWS, manteniendo la planta de producción siempre operativa."*

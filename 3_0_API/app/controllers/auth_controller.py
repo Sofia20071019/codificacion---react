@@ -33,8 +33,8 @@ class AuthController:
         data = request.get_json(silent=True) or {}
         # Extraer el correo electrónico, convertirlo a minúsculas y eliminar espacios
         correo = data.get("correo", "").lower().strip()
-        # Extraer la contraseña del cuerpo de la petición
-        password = data.get("password", "")
+        # Extraer la contraseña del cuerpo de la petición (acepta 'password' o 'contrasena')
+        password = data.get("password") or data.get("contrasena") or ""
 
         try:
             # Importación diferida del servicio de autenticación para evitar circulares

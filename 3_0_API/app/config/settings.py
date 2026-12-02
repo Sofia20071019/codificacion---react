@@ -52,10 +52,14 @@ class Config:
     )
 
     # MySQL cierra conexiones inactivas: evita "MySQL server has gone away" en produccion
-    SQLALCHEMY_ENGINE_OPTIONS = {
-        "pool_pre_ping": True,
-        "pool_recycle": 280,
-    }
+    SQLALCHEMY_ENGINE_OPTIONS = (
+        {}
+        if (SQLALCHEMY_DATABASE_URI or "").startswith("sqlite")
+        else {
+            "pool_pre_ping": True,
+            "pool_recycle": 280,
+        }
+    )
 
     # Desactivar el seguimiento de modificaciones de SQLAlchemy para
     # reducir el uso de memoria y mejorar el rendimiento.
@@ -78,6 +82,6 @@ class IntegrationTestingConfig(Config):
 
     TESTING = True
     BCRYPT_LOG_ROUNDS = 4  # hash rapido solo para pruebas
-    SQLALCHEMY_DATABASE_URI = _construir_mysql_uri(
+    SQLALCHEMY_DATABASE_URI = os.getenv("DATABASE_URL") or _construir_mysql_uri(
         os.getenv("MYSQL_TEST_DATABASE", "Kimuka3_test")
     )
